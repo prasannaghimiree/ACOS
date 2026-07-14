@@ -50,16 +50,16 @@ bash scripts/run_custom_attn.sh acos_laptop_data 3 42
 
 # 4. attention-flow analysis (Fig. 2 / Table 4) on saved checkpoints
 bash scripts/run_attn_flow.sh acos_laptop_data 3
-
+```
 
 Datasets: `acos_restaurant_data`, `acos_laptop_data` (Cai et al., 2021 ACOS release).
 All runs use AdamW, lr `9e-5`, 45 epochs, effective batch size 32, beam width 5,
 SCL temperature `0.25`, `lambda_scl=0.05` — released defaults, not re-tuned.
 
 Datasets: data\acos_laptop_data and data\acos_restaurant_data
-## Setup
 
 ## Results (mean ± std over seeds 42/123/999)
+
 
 | Configuration | Restaurant F1 | Laptop F1 |
 |---|---|---|
