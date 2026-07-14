@@ -1,76 +1,89 @@
+Code to reproduce *"A Study of Implicit-Aware Methods for Generative ACOS Extraction."*
+Builds on the official **GEN-SCL-NAT** codebase (Peper & Wang, EMNLP 2022) on a
+**T5-Base** backbone, and adds two probes aimed at implicit aspect/opinion recovery:
+We add two modifications:
+1. **Anchor weighting** (`--lambda_imp`) — up-weights implicit-bearing examples in the
+   supervised contrastive loss reduction. `lambda_imp=1` is exactly the base loss.
+2. **Custom implicit-attention head** (`--use_custom_attn`) — a small attention-pooling
+   module, residual-fused into the pooled encoder representation feeding the aspect/opinion
+   SCL views, gated to implicit-bearing examples only. With the flag off the model is
+   byte-identical to the baseline.
 
-Code for reproducing the results in the paper. Builds on the official GEN-SCL-NAT
-(Peper & Wang, EMNLP 2022) codebase and adds a custom, interpretable implicit-attention
-head that is residual-fused into the pooled encoder representation feeding the existing
-SCL aspect/opinion projection heads. The addition is gated by `--use_custom_attn`; with
-the flag off, the model is byte-identical to the faithful baseline.
 
-## Directory layout
+## Methodology
 
-```
-GEN_SCL_NAT/
-├── source/                     # all model / training / eval code
-│   ├── gen_scl_nat_main.py     # main training & eval entry point
-│   ├── generate_data.py        # GEN-SCL-NAT target-sequence construction
-│   ├── data_utils.py           # dataset loading utilities
-│   ├── custom_attn.py          # custom implicit-attention head (this work)
-│   ├── gate2_forward_check.py  # unit test for the custom head's forward pass
-│   ├── attn_flow.py            # attention-flow analysis (Table 5-style)
-│   ├── implicit_split.py       # EAEO/EAIO/IAEO/IAIO bucketing
-│   ├── subset_eval.py          # per-subset F1 breakdown
-│   ├── metrics.py              # exact-match quadruple P/R/F1
-│   ├── eval_utils.py           # evaluation helpers
-│   ├── losses.py               # supervised contrastive loss (Khosla et al., 2020)
-│   ├── utils.py                # category-mapping loader
-│   └── category_mappings.json  # ACOS category label mappings
-├── notebooks/                  # experiment notebooks (Colab-style, run locally)
-│   ├── colab_stage1_baseline_official.ipynb   # Stage 1: faithful baseline reproduction
-│   ├── colab_custom_attn.ipynb                # Stage 2: custom attention head, gates 1-3
-│   ├── colab_extend_experiment.ipynb          # lambda_imp sweep (restaurant)
-│   └── colab_extend_laptop.ipynb              # cross-domain check (laptop)
-├── data/                        # place ACOS datasets here (see below)
-└── outputs/                     # training/eval outputs land here
-```
+![Pipeline diagram: T5-Base encoder, pooled representation, implicit-attention head, contrastive views, anchor weighting](system_diagram.png)
+
+Grey = unchanged GEN-SCL-NAT base pipeline. Teal = this work's additions. The
+implicit-attention head reshapes the pooled representation before it reaches the
+aspect/opinion contrastive views only (the sentiment view keeps the original pooling);
+the anchor weighting reweights the contrastive loss reduction over implicit-bearing
+examples. Both reduce to the identity at their control setting (`use_custom_attn=False`,
+`lambda_imp=1`), so disabling both recovers the base model exactly.
+
+## Requirements
+
+- Python 3.10, CUDA GPU (16 GB+; T5-Base was trained on a single NVIDIA T4)
+- `torch==1.13.1+cu117`, `pytorch-lightning==1.8.6`, `torchmetrics==0.11.0`,
+  `lightning-utilities==0.5.0`, `transformers==4.25.1`, `tokenizers==0.13.2`,
+  `sentencepiece==0.1.97`, `parse==1.19.0`, `protobuf==3.20.1`, `numpy==1.24.1`
 
 ## Setup
 
 ```bash
-pip install torch==1.13.1 pytorch-lightning==1.8.6 torchmetrics==0.11.0 \
-    lightning-utilities==0.5.0 transformers==4.25.1 tokenizers==0.13.2 \
-    sentencepiece==0.1.97 parse==1.19.0 protobuf==3.20.1 numpy==1.24.1
+bash scripts/colab_setup.sh /content/venv310   # or any target venv path
+source /content/venv310/bin/activate
+python scripts/check_env.py                    # check python/torch/CUDA
 ```
-
-Place the ACOS restaurant/laptop datasets under `data/acos_restaurant_data/` and
-`data/acos_laptop_data/` (each with `train.txt`, `dev.txt`, `test.txt`), following the
-format of the original GEN-SCL-NAT release.
 
 ## Reproducing the results
 
-Run the notebooks in order from the repo root, or call the underlying commands directly, e.g.:
-
 ```bash
-# Stage 1 — faithful baseline
-python source/gen_scl_nat_main.py --task gen_scl_nat --do_train --do_direct_eval \
-  --dataset acos_restaurant_data --model_name_or_path t5-base --n_gpu 1 \
-  --train_batch_size 16 --gradient_accumulation_steps 2 --eval_batch_size 32 \
-  --learning_rate 9e-5 --num_train_epochs 45 --num_beams 5 --weight_decay 0.0 \
-  --cont_loss 0.05 --cont_temp 0.25 --seed 42 --output_folder outputs \
-  --model_prefix restaurant_base_stage1
+# 1. lambda_imp sweep {1,2,3,4} on a dataset, 3 seeds used (42, 123, 999)
+bash scripts/run_lambda_sweep.sh acos_laptop_data 42
 
-# Stage 2 — with the custom implicit-attention head
-python source/gen_scl_nat_main.py --task gen_scl_nat --do_train --do_direct_eval \
-  --dataset acos_restaurant_data --model_name_or_path t5-base --n_gpu 1 \
-  --train_batch_size 16 --gradient_accumulation_steps 2 --eval_batch_size 32 \
-  --learning_rate 9e-5 --num_train_epochs 45 --num_beams 5 --weight_decay 0.0 \
-  --cont_loss 0.05 --cont_temp 0.25 --seed 42 --output_folder outputs --use_custom_attn \
-  --lambda_imp <best_lambda> --model_prefix custom_restaurant
-```
+# 2. collect metrics into outputs/summary.csv, pick the best lambda_imp
+python scripts/collect_results.py
 
-Attention-flow analysis (Table 5-style):
+# 3. full model: best lambda_imp + custom attention head
+bash scripts/run_custom_attn.sh acos_laptop_data 3 42
 
-```bash
-python source/attn_flow.py --checkpoint <output_dir> --dataset acos_restaurant_data
-```
+# 4. attention-flow analysis (Fig. 2 / Table 4) on saved checkpoints
+bash scripts/run_attn_flow.sh acos_laptop_data 3
+
+
+Datasets: `acos_restaurant_data`, `acos_laptop_data` (Cai et al., 2021 ACOS release).
+All runs use AdamW, lr `9e-5`, 45 epochs, effective batch size 32, beam width 5,
+SCL temperature `0.25`, `lambda_scl=0.05` — released defaults, not re-tuned.
+
+Datasets: data\acos_laptop_data and data\acos_restaurant_data
+## Setup
+
+## Results (mean ± std over seeds 42/123/999)
+
+| Configuration | Restaurant F1 | Laptop F1 |
+|---|---|---|
+| Base (`lambda_imp=1`) | 58.41 ± 1.06 | 42.35 ± 0.92 |
+| `lambda_imp=3` | 59.14 ± 0.35 | 42.99 ± 1.15 |
+| Full model (`lambda_imp=3` + attention head) | 58.38 ± 0.68 | **43.79 ± 0.70** |
+
+Largest, most consistent gain: **Laptop EAIO +3.32 F1**, all 3 seeds improve — the
+subset where the aspect is written and only the opinion is implicit. **IAIO** (both
+implicit) does not improve in any configuration, in either domain.
+
+## Attention analysis
+
+The decoder's cross-attention concentrates on the aspect/opinion tokens when they're
+explicit (~58–59% of mass) and disperses into the surrounding context when they're
+implicit (~74% context share)
+
+![Cross-attention over aspect/opinion/context tokens](attn_analysis.png)
+
+## Notes
+
+- Set `LIMP_BEST` (best `lambda_imp` from the sweep) before running the full-model step.
+- Every training run writes `results-<dataset>.json` under `outputs/<run_dir>/`; this is
+  what `collect_results.py` aggregates.
 
 ## Attribution
 
